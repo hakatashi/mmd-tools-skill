@@ -2,7 +2,7 @@
 
 ## How claims were established
 
-- **Tested**: run on Blender 4.4.3 with MMD Tools 4.5.14 and Append 4.5.14, using the sample Miku and Luka models from the MMD Tools repository. `tests/test_skill.py` repeats most of it: rotation axes, IK toggles, round trips, morph binding, export poses, physics baking, cloth conversion traps, pyramid cloth, Rigify integration, head separation, cameras, material conversion.
+- **Tested**: run on Blender 4.4.3 with MMD Tools 4.5.14 and Append 4.5.14, using the sample Miku and Luka models from the MMD Tools repository. `tests/test_skill.py` repeats most of it: rotation axes, IK toggles, round trips, morph binding, export poses, physics baking, cloth conversion traps, pyramid cloth, Rigify integration, head separation, cameras, material conversion, the four render looks. Motion, physics, cloth, Rigify and the looks were also run on a full production character (137,000 vertices, 310 bones, 46 materials, 209 rigid bodies).
 - **Read from source**: option semantics, file-format limits, Blender 5.x differences. Not run on Blender 5.x.
 - **Community knowledge**: tuning values, animator workflow, MMDBridge advice, AutoLuminous convention. Treat numbers as starting points.
 

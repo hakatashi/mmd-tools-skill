@@ -17,16 +17,17 @@ skills/mmd-tools/
     ├── mmd_export.py   export a PMX and verify the file
     └── dump_api.py     regenerate the operator and property lists
 tests/test_skill.py     checks the skill's claims in Blender
+AGENTS.md               guidance for agents that work on this repository
 ```
 
 ## Install
 
 Requirements: Blender 4.2 or later with MMD Tools. MMD Tools Append is optional but needed for Rigify, cloth and material presets.
 
-Claude Code, as a plugin from a local clone:
+Claude Code, as a plugin:
 
 ```
-/plugin marketplace add <path to this repository>
+/plugin marketplace add hakatashi/mmd-tools-skill
 /plugin install mmd-tools@mmd-tools-skill
 ```
 
@@ -36,7 +37,7 @@ Or copy `skills/mmd-tools` into `~/.claude/skills/`, or your agent's skill folde
 
 ```bash
 blender -b --factory-startup --python skills/mmd-tools/scripts/mmd_inspect.py -- model.pmx
-blender -b --factory-startup --python skills/mmd-tools/scripts/mmd_render.py -- model.pmx --out shots --motion dance.vmd --physics --frames 1,300
+blender -b --factory-startup --python skills/mmd-tools/scripts/mmd_render.py -- model.pmx --out shots --motion dance.vmd --physics --frames 1,300 --look mmd
 ```
 
 ## Test

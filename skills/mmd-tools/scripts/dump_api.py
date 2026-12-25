@@ -97,7 +97,8 @@ def properties(version):
             group(nested_title, nested_rna)
 
     for owner in ("Object", "PoseBone", "Material", "Scene", "Collection", "WindowManager"):
-        for p in getattr(bpy.types, owner).bl_rna.properties:
+        # Add-ons register these in an order that changes between runs.
+        for p in sorted(getattr(bpy.types, owner).bl_rna.properties, key=lambda p: p.identifier):
             if "mmd" not in p.identifier:
                 continue
             if p.type == "POINTER":

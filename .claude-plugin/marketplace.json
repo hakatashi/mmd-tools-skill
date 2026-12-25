@@ -1,0 +1,12 @@
+{
+  "name": "mmd-tools-skill",
+  "description": "MMD Tools for Blender, as an agent skill",
+  "owner": { "name": "hakatashi" },
+  "plugins": [
+    {
+      "name": "mmd-tools",
+      "source": "./",
+      "description": "Import, pose, animate, simulate, convert and render MikuMikuDance content in Blender"
+    }
+  ]
+}

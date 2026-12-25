@@ -1,0 +1,6 @@
+{
+  "name": "mmd-tools",
+  "version": "1.0.0",
+  "description": "Work with MikuMikuDance models, motions, physics and rendering in Blender through MMD Tools and MMD Tools Append.",
+  "keywords": ["blender", "mmd", "mikumikudance", "pmx", "vmd", "mmd-tools", "rigify"]
+}

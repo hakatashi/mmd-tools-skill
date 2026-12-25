@@ -32,11 +32,11 @@ Command-line tools, for when no Blender session is running:
 
 ```bash
 blender -b --factory-startup --python scripts/mmd_inspect.py -- model.pmx
-blender -b --factory-startup --python scripts/mmd_render.py -- model.pmx --out shots --motion dance.vmd --physics --frames 1,300,900
+blender -b --factory-startup --python scripts/mmd_render.py -- model.pmx --out shots --motion dance.vmd --physics --frames 1,300,900 --look mmd
 blender -b scene.blend --python scripts/mmd_export.py -- --out build/model.pmx
 ```
 
-`--factory-startup` keeps the user's preferences out of the run and still finds installed extensions. When driving a live session through a bridge such as blender-mcp, `exec` the same calls there, save before destructive steps, and do not clear the user's scene.
+`--factory-startup` keeps the user's preferences out of the run and still finds installed extensions. A .blend given on the command line is then loaded *before* the add-on is enabled, which kills its group, bone and material morphs; `mmd.ensure_addons()` repairs them, so call it first in every script. When driving a live session through a bridge such as blender-mcp, `exec` the same calls there, save before destructive steps, and do not clear the user's scene.
 
 ## Which reference to read
 
@@ -82,9 +82,9 @@ Miku                 EMPTY, mmd_type ROOT      <- select this for whole-model op
 6. **Give `import_vpd` `files` and `directory`.** With only `filepath` it returns `FINISHED` and changes nothing.
 7. **`import_vmd` appends to the current action** unless `create_new_action=True`, and places frame 0 at the current frame.
 8. **Physics is history.** Build at the first frame, set the cache range, bake, then render. Never jump to an unbaked frame. Turn physics off (`clean_rig`) while posing.
-9. **Use the Standard view transform** for MMD colours. AgX and Filmic darken and desaturate them.
+9. **Do not judge a model by the imported shading.** Its toon ramp follows the camera, not the light. `mmd.setup_look(root, "mmd")` renders it as MMD would; `"flat"`, `"toon"` and `"realistic"` are the other tested looks. Use the Standard view transform** for MMD colours. AgX and Filmic darken and desaturate them.
 10. **Light the face from the front.** With a high sun the fringe shadows the whole face, which looks like a material bug.
-11. **Convert materials last.** `convert_materials` replaces the MMD shader and drops toon and sphere maps and material morphs. Append's material adjusters, however, need it first.
+11. **Convert materials last.** Conversion replaces the MMD shader and drops toon and sphere maps and material morphs. The bare `convert_materials` operator also makes hidden parts visible; use `mmd.convert_to_principled(root)`. Append's material adjusters, however, need it first.
 12. **Avoid `remove_doubles` on import and `separate_by_materials` without a backup.** The maintainers recommend against both; they damage UVs, normals and topology.
 
 ## When Blender is the wrong tool

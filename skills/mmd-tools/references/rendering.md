@@ -2,24 +2,35 @@
 
 ## Pick a look first
 
-| Look | Materials | Engine and view |
-|---|---|---|
-| Faithful MMD | Keep the imported MMD shader | EEVEE, Standard, front light |
-| Flat preview, very fast | Keep | Workbench |
-| Modern toon | Append `MATERIAL_TOON_SHADER`, or your own ramp shader | EEVEE, Standard |
-| Semi-realistic, figure | `convert_materials`, then Append presets | EEVEE with ray tracing, or Cycles; AgX is acceptable |
+`mmd.setup_look(root, look, framing="full|bust|face")` sets camera, light, world, materials and engine. `mmd_render.py --look <look>` does the same from the command line. All four were checked on a 46-material character with a baked dance.
 
-`mmd.setup_preview(root, framing="full|bust|face")` gives a neutral starting point: 85 mm camera, low front sun, soft world, Standard.
+| Look | `look=` | What it does | Time for the first / next frame |
+|---|---|---|---|
+| Faithful MMD | `"mmd"` | `set_mmd_shading()` and outlines, EEVEE, Standard | 30 s / 2 s |
+| Flat preview | `"flat"` | Workbench with textures | 8 s / 1-5 s |
+| Modern toon | `"toon"` | `apply_toon()`, light-driven ramp, almost no ambient, EEVEE | 60-120 s / 1 s |
+| Semi-realistic | `"realistic"` | `convert_to_principled()`, soft key and rim light, Cycles, Standard | 14 s / 10 s |
+
+Times are for 1080x1620 on an RTX 5070. `"flat"` and `"toon"` need Append. `"realistic"` removes the MMD shader, so save first. `setup_look` applies materials every time: call it once, then `frame_camera(root)` on each new frame of a moving character.
+
+`mmd.setup_preview(root)` alone gives the neutral stage (85 mm camera, low front sun, Standard) and leaves materials as imported.
 
 ## The imported material
 
 Each material has a `mmd_shader` group fed by `mmd_base_tex`, `mmd_toon_tex` and `mmd_sphere_tex`. Edit `mat.mmd_material`, not the group inputs, so export stays in step. Toon and sphere maps can be switched per model with `root.mmd_root.use_toon_texture` and `use_sphere_texture`, or faded with `mesh.mmd_tools_append_global_toon_sphere.toon_fac` and `.sphere_fac`.
 
+**It does not shade like MMD as imported.** Two differences are easy to mistake for model faults:
+
+- The toon ramp follows the *camera*: it is looked up by how far the normal points up in the view. Surfaces that face slightly down, such as calves and forearms, take the shade colour however the light is placed. On skin with a pink ramp the leg turns pink below the knee with a visible border.
+- A diffuse shader adds Blender's own shading and cast shadows, which make the face grey.
+
+`mmd.set_mmd_shading(light=None, unlit=True)` fixes both by editing the two node groups that all MMD materials share. The ramp follows the light (MMD's default direction, or a sun you pass), and `unlit=True` shows the resulting colour directly, as MMD does without self-shadow. `unlit=False` keeps Blender's lights and shadows. `reset_mmd_shading()` restores the original. Export is unaffected. With `unlit=True` lamps change nothing, so use `unlit=False` in a lit stage.
+
 Mix with Blender shading without losing MMD features by plugging the group's **Color** output into your own shader, instead of converting. Morphs and export keep working.
 
 ## Colour
 
-MMD textures are painted for plain sRGB. Set `scene.view_settings.view_transform = "Standard"`. AgX and Filmic make skin grey and hair dull. Append's `setup_render_engine_for_eevee` selects AgX High Contrast; `setup_render_engine_for_toon_eevee` selects Standard.
+MMD textures are painted for plain sRGB. Set `scene.view_settings.view_transform = "Standard"`. AgX and Filmic make skin grey and hair dull, on Principled materials too. Append's `setup_render_engine_for_eevee` selects AgX High Contrast; `setup_render_engine_for_toon_eevee` selects Standard.
 
 ## Lighting faces
 
@@ -46,7 +57,23 @@ mesh.active_material.mmd_tools_append_material.thumbnails = "MATERIAL_TOON_SHADE
 bpy.ops.mmd_tools_append.copy_tune_material_settings(to_active=True)                  # copy it to every slot
 ```
 
+`mmd.apply_preset(material, "MATERIAL_...", Strength=0.1)` does this for one material and sets inputs of the preset's node group.
+
 Set the property, as the panel does. `tune_material(material=...)` changes the nodes but not the property, and the copy operator reads the property, so after `tune_material` it copies `MATERIAL_RESET`. The object must be active, since the update acts on the active material. Eyes and transparent parts rarely suit the preset used for skin; set those slots separately.
+
+**The defaults are often far too strong for a full character.** At full size, `MATERIAL_SKIN_BUMP` gave wrinkled skin and `MATERIAL_FABRIC_COTTON` a stained shirt. Values that worked, after `convert_to_principled`:
+
+```python
+m = mmd.materials(root)                      # {"制服シャツ": material, ...}; names differ per model
+mmd.apply_preset(m["制服シャツ"], "MATERIAL_FABRIC_COTTON", Scale=60.0, Strength=0.1, Impurity=0.0, Fibers=0.0, Fuzziness=0.0)
+mmd.apply_preset(m["スカート"], "MATERIAL_FABRIC_WAVE", Strength=0.08)
+mmd.apply_preset(m["靴"], "MATERIAL_FABRIC_LEATHER", Strength=0.05)
+mmd.apply_preset(m["髪"], "MATERIAL_HAIR_MATTE")
+```
+
+- Plain converted skin looked better than the skin preset. `MATERIAL_SKIN_BUMP` sets subsurface weight 1 with a scale of 5 cm. In Cycles, colours from behind the thin face shell leaked through as green skin and blue stains around the mouth. If you use it, lower `Subsurface Scale` on the `principled_bsdf` node a lot, and look at the face.
+- `MATERIAL_FABRIC_KNIT` replaces the texture's look with visible stitches.
+- `MATERIAL_TOON_SHADER` treats the texture as the *shadow* colour and lightens lit areas by about 1.3, so skin and white cloth burn out whatever the light energy. Shadows appear only where the light is below 0.1, and a normal world alone exceeds that, so there are none. `mmd.apply_toon(root)` darkens the input to compensate; combine it with `setup_preview(ambient=0.05)`, or use `setup_look(root, "toon")`.
 
 | Part | Presets |
 |---|---|
@@ -67,19 +94,21 @@ Presets take over the output socket and keep the original nodes, so `MATERIAL_RE
 ## Converting to Principled
 
 ```python
-mmd.select(*mmd.meshes(root)); bpy.ops.mmd_tools.convert_materials(use_principled=True, clean_nodes=True, subsurface=0.001)
+hidden = mmd.convert_to_principled(root)     # returns the materials that are invisible now
 ```
 
-- Keeps the base texture and alpha. Removes toon and sphere maps and disables material morphs.
-- `clean_nodes=False` keeps the old nodes unconnected, so you can go back.
-- `convert_bsdf_materials` restores an MMD shader from the base texture, but not the removed toon and sphere nodes. Reassign them, or reload the file.
-- Converted materials have IOR 1.0, which means no specular reflection. Set IOR to about 1.45 where you want highlights.
+This wraps `convert_materials(use_principled=True, clean_nodes=True)` and repairs two things:
+
+- **Hidden parts reappear with the bare operator.** Where the texture has an alpha channel, the operator links it over the material's own alpha. Alternative ears, tails, shoes and blush with alpha 0 all become visible. The wrapper multiplies the two, using the material morphs' current state.
+- The operator leaves IOR at 1.0, which means no specular reflection. The wrapper sets 1.45.
+
+Set costume morphs *before* converting: conversion removes toon and sphere maps and ends material morphs. `clean_nodes=False` keeps the old nodes unconnected, so you can go back. `convert_bsdf_materials` restores an MMD shader from the base texture, but not the removed toon and sphere nodes. Reassign them, or reload the file.
 
 ## Transparency and hidden face parts
 
 Many models stack invisible meshes on the face (blush, tears, anger marks) with alpha 0 until a morph shows them. Overlapping coplanar faces cause dark or dirty faces, above all in Cycles.
 
-1. Check that the alpha 0 materials really are transparent after conversion.
+1. Convert with `mmd.convert_to_principled`, and check that nothing in its returned list is visible.
 2. Assign them to a separate object on a copy, and hide it from render. If `assemble_all` was used, remove the `hide_render` driver first.
 3. For EEVEE flicker on hair tips and lashes, set the material's `surface_render_method` to `BLENDED` instead of dithered, one material at a time. Fix the slot order if parts vanish.
 4. In Cycles, raise `scene.cycles.transparent_max_bounces` when stacked alpha hair turns black.
@@ -88,12 +117,12 @@ Many models stack invisible meshes on the face (blush, tears, anger marks) with 
 
 | | Samples | Notes |
 |---|---|---|
-| Workbench | n/a | `setup_render_engine_for_workbench`. It sets colour to texture, so **untextured materials are white**. Use `scene.display.shading.color_type = "MATERIAL"` for those models |
+| Workbench | n/a | `setup_render_engine_for_workbench`. It sets colour to texture, so **untextured materials are white**. Use `scene.display.shading.color_type = "MATERIAL"` for those models. It ignores nodes, so material morphs do nothing: copy `mmd.material_alpha(root)` into each `diffuse_color[3]`, as `setup_look` does |
 | EEVEE toon | 8-16 | Ray tracing off |
 | EEVEE realistic | 32-64 | Ray tracing for contact shadows and reflections |
-| Cycles | 64-256 with denoising | Stills and short clips |
+| Cycles | 64-256 with denoising | `mmd.use_cycles(samples)`. With `--factory-startup` no GPU is configured and Cycles silently uses the CPU; the helper selects one |
 
-The first EEVEE frame compiles shaders and can take tens of seconds on a model with many materials; later frames are fast. Time the second frame when estimating.
+The first EEVEE frame compiles every material: 10 s with imported materials, one to two minutes with Append presets on 46 materials, and again after each node change. Later frames take about a second. For a few stills with Principled materials, Cycles on a GPU was faster overall (about 3 s per image at 500x750). Time the second frame when estimating an animation.
 
 `check_eevee_rendering_performance` reports costly settings. Community benchmarks single out high sample counts and Cryptomatte passes, which more than doubled render time.
 

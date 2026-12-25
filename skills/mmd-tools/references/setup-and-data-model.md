@@ -39,6 +39,7 @@ from bl_ext.blender_org.mmd_tools.core.model import FnModel, Model
 
 ## Headless runs
 
+- `blender -b --factory-startup scene.blend --python x.py` loads the file before the script can enable the add-ons. Drivers that read `mmd_root` properties are marked invalid and stay dead. `mmd.ensure_addons()` repairs them. In your own code, enable the add-on and then open the file with `wm.open_mainfile`.
 - Works in background mode, all verified: import, export, morph binding, physics build and bake, cloth bake, Rigify generation, EEVEE and Workbench rendering.
 - Pass `--python-exit-code 1` or a failing script still exits 0.
 - Parallel Blender processes that share a profile race on the extension cache, and some report that MMD Tools is not installed. Give each process its own copy through the `BLENDER_USER_RESOURCES` environment variable.

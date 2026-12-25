@@ -14,6 +14,8 @@ Find the symptom, check the cause, apply the fix. Reproduce the check after fixi
 | `select_rigid_body_mesh` raises `AttributeError` | Bug in Append 4.5.14. Use `mmd_tools.rigid_body_select(properties={"collision_group_number", "shape"})` |
 | "Subdivision Levels" of a cloth has no effect | Append calls a pre-4.0 API. Use `mmd.set_cloth_subdivision` |
 | `mmd_tools_local_rigid_parent` errors, duplicate panels | The Cats add-on or a second MMD Tools is installed. Remove it and restart Blender |
+| Group, bone and material morphs dead after opening a .blend with `--factory-startup` | The file was loaded before MMD Tools was enabled, so drivers on its properties were marked invalid. `mmd.ensure_addons()` repairs them; by hand, `mmd.repair_drivers()` |
+| `FileNotFoundError ... assets.json`, or `ContentCache.__del__ ... 'path'` in the log | Harmless noise from Append's asset search in background runs |
 | "Not installed" only in some of several parallel runs | Processes race on the shared extension cache. Use a separate `BLENDER_USER_RESOURCES` per process |
 | Humanoid detection finds nothing | The rig has no finger bones, or does not face -Y. Fill the slots by hand |
 | `copy_tune_material_settings` resets materials | The preset was applied with `tune_material`. Set `mmd_tools_append_material.thumbnails` instead |
@@ -44,6 +46,7 @@ Find the symptom, check the cause, apply the fix. Reproduce the check after fixi
 | Explodes at the start | No lead-in. Import with `margin=30`, and build at the first frame |
 | Fine until frame 250, then frozen | Cache end. Set `point_cache.frame_end` and bake again |
 | Changes have no effect | Stale cache. Free the bake, clean, rebuild, bake |
+| Hand or raised thigh pokes through the skirt | Hands resting on the skirt: rebuild with `non_collision_distance_scale=5`, which fixed it in a test where more substeps did not. A thigh raised sharply went through with either setting; fix it in the pose, or use [cloth](physics.md) |
 | Skirt pushed outward or shaking | Bodies that should ignore each other collide. Raise `non_collision_distance_scale` to 5-10 |
 | Joints drift apart | Raise substeps and iterations; place joints between their bodies |
 | Everything falls to the floor | Joints lost, or no path to a bone-driven body. Check with `mmd.validate`; after appending from another file, run `rigid_body_world_update` |
@@ -70,7 +73,11 @@ Find the symptom, check the cause, apply the fix. Reproduce the check after fixi
 | Seams, facets or stripes on limbs | Damaged custom normals, or a very old add-on version. Re-import with the current one and without `remove_doubles` |
 | Elbows and shoulders pinch | SDEF not bound (`sdef_bind`), or the model relies on helper bones |
 | Mesh collapsed or exploded on import in Blender 5.0 | SDEF helper keys were loaded at value 1 in older releases. Update MMD Tools, or set `mmd_sdef_*` values to 0 |
-| Hidden parts reappear | Alpha 0 materials after conversion, or the visibility driver from `assemble_all` |
+| Hidden parts reappear (cat ears, tail, shoes, blush) | `convert_materials` lost the material alpha. Use `mmd.convert_to_principled`. Or the visibility driver from `assemble_all` |
+| Legs or arms change colour at the knee or elbow, wherever the light is | The imported toon ramp follows the camera. `mmd.set_mmd_shading()` |
+| Toon preset burns out, or shows no shadows | Its base is the shadow colour, and ambient light must stay below 0.1. `mmd.setup_look(root, "toon")` |
+| Skin wrinkled, cloth stained, face with blue or green patches | Append preset too strong for the model. See the values in [rendering.md](rendering.md) |
+| Costume morph works in EEVEE but not in Workbench | Workbench ignores material nodes. See Engines in [rendering.md](rendering.md) |
 | Glow (AutoLuminous) missing | MME effects are not imported. Such materials use shininess above 100; add emission and compositor glare |
 
 ## Export

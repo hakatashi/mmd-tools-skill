@@ -492,6 +492,105 @@ def test_preview_render():
         print("IMAGE", path)
 
 
+def material_with(alpha):
+    """The first textured material of the current model, with this MMD alpha."""
+    material = next(m for m in mmd.materials().values() if m.node_tree.nodes["mmd_shader"].inputs["Base Alpha"].is_linked)
+    material.mmd_material.alpha = alpha
+    return material
+
+
+def test_hidden_parts_stay_hidden():
+    def principled_alpha(material):
+        socket = next(n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED").inputs["Alpha"]
+        node = socket.links[0].from_node if socket.is_linked else None
+        return node.inputs[1].default_value if node and node.type == "MATH" else None if node else socket.default_value
+
+    fresh()
+    hidden = material_with(0.0)
+    mmd.select(*mmd.meshes())
+    bpy.ops.mmd_tools.convert_materials(use_principled=True, clean_nodes=True)
+    assert principled_alpha(hidden) is None, "the operator keeps material alpha now; simplify convert_to_principled"
+
+    root = fresh()
+    hidden = material_with(0.0)
+    assert mmd.convert_to_principled(root) == [hidden]
+    assert principled_alpha(hidden) == 0
+
+    # A material morph that shows the part is baked into the conversion.
+    root = fresh()
+    shown = material_with(0.0)
+    morph = root.mmd_root.material_morphs.add()
+    morph.name = "ON"
+    offset = morph.data.add()
+    offset.related_mesh = mmd.meshes(root)[0].data.name
+    offset.material = shown.name
+    offset.offset_type = "ADD"
+    offset.diffuse_color = (0, 0, 0, 1)
+    mmd.bind_morphs(root)
+    assert mmd.material_alpha(root)[shown] == 0
+    mmd.set_morph("ON", 1.0, root)
+    assert mmd.material_alpha(root)[shown] == 1
+    assert mmd.convert_to_principled(root) == []
+
+
+def test_mmd_shading_is_reversible():
+    fresh()
+
+    def links():
+        return {(tree.name, l.from_node.name, l.from_socket.name, l.to_node.name, l.to_socket.identifier) for tree in (bpy.data.node_groups["MMDTexUV"], bpy.data.node_groups["MMDShaderDev"]) for l in tree.links}
+
+    before = links()
+    mmd.set_mmd_shading()
+    mmd.set_mmd_shading(unlit=False)
+    mmd.set_mmd_shading()
+    assert links() != before
+    mmd.reset_mmd_shading()
+    assert links() == before
+
+
+def test_drivers_after_late_enable():
+    """A .blend loaded before the add-on is enabled, as `blender --factory-startup x.blend` does."""
+    import subprocess
+
+    root = fresh()
+    morph = root.mmd_root.group_morphs.add()
+    morph.name = "G"
+    item = morph.data.add()
+    item.morph_type, item.name, item.factor = "vertex_morphs", "まばたき", 1.0
+    mmd.bind_morphs(root)
+    path = os.path.join(OUT, "late.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=path)
+    code = f"""
+import sys; sys.dont_write_bytecode = True; sys.path.insert(0, {os.path.dirname(mmd.__file__)!r})
+import bpy, mmdlib as mmd
+def dead(): return sum(not c.driver.is_valid for k in bpy.data.shape_keys if k.animation_data for c in k.animation_data.drivers)
+found = dead(); mmd.ensure_addons(); mmd.set_morph("G", 1.0); bpy.context.view_layer.update()
+print("LATE", found, dead(), round(mmd.meshes()[0].evaluated_get(bpy.context.evaluated_depsgraph_get()).data.shape_keys.key_blocks["まばたき"].value, 3))
+"""
+    script = os.path.join(OUT, "late.py")
+    with open(script, "w", encoding="utf-8") as f:
+        f.write(code)
+    result = subprocess.run([bpy.app.binary_path, "-b", "--factory-startup", path, "--python", script], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    line = next((x for x in result.stdout.splitlines() if x.startswith("LATE")), result.stdout[-800:] + result.stderr[-800:])
+    print(line)
+    _, found, left, value = line.split()
+    assert int(found) > 0, "drivers survive a late enable now; repair_drivers may be unnecessary"
+    assert int(left) == 0 and float(value) == 1.0
+
+
+def test_looks():
+    for look in mmd.LOOKS:
+        root = fresh(append=look in ("flat", "toon"))
+        mmd.setup_look(root, look, resolution=(160, 240), samples=4)
+        image = bpy.data.images.load(mmd.render_still(os.path.join(OUT, look + ".png")))
+        pixels = image.pixels[:]
+        values = [sum(pixels[i : i + 3]) / 3 for i in range(0, len(pixels), 4)]
+        burnt = sum(v > 0.99 for v in values) / len(values)
+        spread = max(values) - min(values)
+        print("LOOK", look, bpy.context.scene.render.engine, "burnt", round(burnt, 3), "spread", round(spread, 2))
+        assert spread > 0.3 and burnt < 0.1
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     tests = {k[5:]: v for k, v in globals().items() if k.startswith("test_")}

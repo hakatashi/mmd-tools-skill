@@ -65,7 +65,26 @@ def ensure_addons(append=False, rigify=False):
         module = addon_module(name)
         versions[name] = _manifest_version(module)
     logging.getLogger().setLevel(logging.WARNING)
+    repair_drivers()
     return versions
+
+
+def repair_drivers():
+    """Revive drivers that were loaded before MMD Tools was enabled. Returns the count.
+
+    `blender -b --factory-startup scene.blend --python x.py` reads the file first, so
+    drivers on mmd_root properties (group, bone and material morphs) are flagged
+    invalid and stay dead after the add-on is enabled. Rewriting them clears the flag.
+    """
+    count = 0
+    for collection in (bpy.data.objects, bpy.data.shape_keys, bpy.data.materials, bpy.data.node_groups):
+        for block in collection:
+            for owner in (block, getattr(block, "node_tree", None)):
+                for curve in owner.animation_data.drivers if owner and owner.animation_data else ():
+                    if not curve.driver.is_valid:
+                        curve.driver.expression = curve.driver.expression
+                        count += 1
+    return count
 
 
 def _manifest_version(module):
@@ -754,6 +773,193 @@ def export_pose(path, target=None, scale=1 / MMD_SCALE, **options):
 
 
 # --------------------------------------------------------------------------
+# Materials
+# --------------------------------------------------------------------------
+
+
+def materials(obj=None):
+    """{name without .001 suffix: material} in slot order."""
+    result = {}
+    for ob in meshes(obj):
+        for slot in ob.material_slots:
+            if slot.material:
+                name, _, suffix = slot.material.name.rpartition(".")
+                result.setdefault(name if suffix.isdigit() and name else slot.material.name, slot.material)
+    return result
+
+
+def material_alpha(obj=None):
+    """{material: alpha} as MMD would show it now, material morphs included."""
+    root = root_of(obj)
+    ph = placeholder(root)
+    weights = {}
+    if ph and not ph.data.shape_keys.key_blocks[0].mute:
+        weights = {k.name: k.value for k in ph.data.shape_keys.key_blocks}
+        for group in root.mmd_root.group_morphs:
+            for item in group.data:
+                if item.morph_type == "material_morphs":
+                    weights[item.name] = weights.get(item.name, 0) + weights.get(group.name, 0) * item.factor
+    alpha = {s.material: s.material.mmd_material.alpha for m in meshes(root) for s in m.material_slots if s.material}
+    for morph in root.mmd_root.material_morphs:
+        weight = weights.get(morph.name, 0)
+        for offset in morph.data if weight else ():
+            targets = [m for m in alpha if not offset.material or m.name == offset.material]
+            for m in targets:
+                value = offset.diffuse_color[3]
+                alpha[m] = alpha[m] * (1 + (value - 1) * weight) if offset.offset_type == "MULT" else alpha[m] + value * weight
+    return {m: min(max(a, 0.0), 1.0) for m, a in alpha.items()}
+
+
+def convert_to_principled(obj=None, ior=1.45, roughness=0.6, subsurface=0.001):
+    """convert_materials() that keeps hidden parts hidden. Returns the hidden materials.
+
+    MMD Tools links the texture alpha over the material alpha, so parts with alpha 0
+    (spare ears, shoes, blush) appear after conversion. This multiplies the two. The
+    current state of material morphs is baked in, since conversion removes them.
+    """
+    alpha = material_alpha(obj)
+    select(*meshes(obj))
+    bpy.ops.mmd_tools.convert_materials(use_principled=True, clean_nodes=True, subsurface=subsurface)
+    for material, value in alpha.items():
+        tree = material.node_tree
+        shader = next((n for n in tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if shader is None:
+            continue
+        shader.inputs["IOR"].default_value = ior  # the operator leaves 1.0: no highlights at all
+        shader.inputs["Roughness"].default_value = roughness
+        socket = shader.inputs["Alpha"]
+        if not socket.is_linked:
+            socket.default_value = value
+        elif value < 1:
+            source = socket.links[0].from_socket
+            multiply = tree.nodes.new("ShaderNodeMath")
+            multiply.name = multiply.label = "mmd_material_alpha"
+            multiply.operation = "MULTIPLY"
+            multiply.location = shader.location.x - 200, shader.location.y - 300
+            multiply.inputs[1].default_value = value
+            tree.links.new(source, multiply.inputs[0])
+            tree.links.new(multiply.outputs[0], socket)
+    return [m for m, value in alpha.items() if value == 0]
+
+
+def apply_preset(material, preset, **inputs):
+    """Apply an Append material preset, then set inputs on the preset's node group.
+
+    apply_preset(mats["肌"], "MATERIAL_SKIN_BUMP", Strength=0.1). Sizes and strengths in
+    the presets do not suit every model, so expect to set Scale and Strength.
+    """
+    owner = next(o for o in bpy.context.scene.objects if o.type == "MESH" and material.name in o.data.materials)
+    select(owner)
+    owner.active_material_index = owner.data.materials.find(material.name)
+    material.mmd_tools_append_material.thumbnails = preset
+    groups = [n for n in material.node_tree.nodes if n.type == "GROUP" and not n.name.startswith("mmd_")]
+    for name, value in inputs.items():
+        sockets = [n.inputs[name] for n in groups if name in n.inputs and not n.inputs[name].is_linked]
+        if not sockets:
+            known = sorted({i.name for n in groups for i in n.inputs if not i.is_linked})
+            raise MMDError(f"{preset} has no input '{name}'; it has {known}")
+        for socket in sockets:
+            socket.default_value = value
+
+
+def apply_toon(obj=None, gain=0.75):
+    """Append's toon preset on every visible material, corrected for exposure.
+
+    The preset treats the texture as the *shadow* colour and lightens lit areas by about
+    1.3, which burns out skin and white cloth. ``gain`` darkens its input to compensate.
+    Its shadow test fires below a brightness of 0.1, so use setup_preview(ambient=0.05);
+    with a normal world there are no shadows at all.
+    """
+    changed = []
+    for material, alpha in material_alpha(obj).items():
+        if alpha == 0:
+            continue
+        apply_preset(material, "MATERIAL_TOON_SHADER")
+        tree = material.node_tree
+        socket = tree.nodes["toon_shader_texture"].inputs["Base Color"]
+        mix = tree.nodes.get("mmdlib_toon_gain") or tree.nodes.new("ShaderNodeVectorMath")
+        mix.name = mix.label = "mmdlib_toon_gain"
+        mix.operation = "SCALE"
+        mix.inputs["Scale"].default_value = gain
+        if socket.links[0].from_node != mix:
+            tree.links.new(socket.links[0].from_socket, mix.inputs[0])
+            tree.links.new(mix.outputs[0], socket)
+        changed.append(material)
+    return changed
+
+
+def set_mmd_shading(light=None, unlit=True):
+    """Make every imported MMD material shade as MMD does. Reverse with reset_mmd_shading().
+
+    As imported, the toon ramp follows the camera (surfaces facing slightly down turn to
+    the shade colour whatever the light does) and a diffuse shader adds Blender's own
+    shading on top. This drives the ramp by the light direction, as MMD does. With
+    ``unlit`` it also shows the resulting colour directly, without cast shadows.
+
+    ``light`` is a sun object; without one MMD's default light direction is used. Call it
+    again after turning the light. It edits the two node groups all MMD materials share,
+    so export is not affected.
+    """
+    reset_mmd_shading()
+    direction = Vector((0.5, -0.5, 1.0))  # MMD's default light (-0.5, -1, 0.5), towards the light
+    if light is not None:
+        bpy.context.view_layer.update()
+        direction = light.matrix_world.to_quaternion() @ Vector((0, 0, 1))
+    direction.normalize()
+
+    def node(tree, kind, name, **settings):
+        n = tree.nodes.new(kind)
+        n.name = n.label = "mmdlib_" + name
+        for key, value in settings.items():
+            setattr(n, key, value)
+        return n
+
+    uv = bpy.data.node_groups.get("MMDTexUV")
+    shader = bpy.data.node_groups.get("MMDShaderDev")
+    if uv is None or shader is None:
+        raise MMDError("No MMD shader in this file; import a model first or restore converted materials")
+    output = next(n for n in uv.nodes if n.type == "GROUP_OUTPUT")
+    normal = next(n for n in uv.nodes if n.type == "TEX_COORD").outputs["Normal"]
+    world = node(uv, "ShaderNodeVectorTransform", "world_normal", vector_type="NORMAL", convert_from="OBJECT", convert_to="WORLD")
+    dot = node(uv, "ShaderNodeVectorMath", "n_dot_l", operation="DOT_PRODUCT")
+    dot.inputs[1].default_value = direction
+    half = node(uv, "ShaderNodeMath", "half", operation="MULTIPLY_ADD")
+    half.inputs[1].default_value = half.inputs[2].default_value = 0.5
+    combine = node(uv, "ShaderNodeCombineXYZ", "toon_uv")
+    combine.inputs["X"].default_value = 0.5
+    uv.links.new(normal, world.inputs[0])
+    uv.links.new(world.outputs[0], dot.inputs[0])
+    uv.links.new(dot.outputs["Value"], half.inputs[0])
+    uv.links.new(half.outputs[0], combine.inputs["Y"])
+    uv.links.new(combine.outputs[0], output.inputs["Toon UV"])
+
+    if unlit:
+        color = next(n for n in shader.nodes if n.type == "GROUP_OUTPUT").inputs["Color"].links[0].from_socket
+        emission = node(shader, "ShaderNodeEmission", "unlit")
+        shader.links.new(color, emission.inputs["Color"])
+        shader.links.new(emission.outputs[0], _final_mix(shader).inputs[2])
+
+
+def _final_mix(shader):
+    return next(n for n in shader.nodes if n.type == "GROUP_OUTPUT").inputs["Shader"].links[0].from_node
+
+
+def reset_mmd_shading():
+    """Return the shared MMD node groups to the state the importer creates."""
+    uv = bpy.data.node_groups.get("MMDTexUV")
+    shader = bpy.data.node_groups.get("MMDShaderDev")
+    for tree in filter(None, (uv, shader)):
+        for n in [n for n in tree.nodes if n.name.startswith("mmdlib_")]:
+            tree.nodes.remove(n)
+    if uv:
+        mapping = next(n for n in uv.nodes if n.type == "MAPPING")
+        uv.links.new(mapping.outputs[0], next(n for n in uv.nodes if n.type == "GROUP_OUTPUT").inputs["Toon UV"])
+    if shader:
+        lit = next(n for n in shader.nodes if n.type == "MIX_SHADER" and n != _final_mix(shader))
+        shader.links.new(lit.outputs[0], _final_mix(shader).inputs[2])
+
+
+# --------------------------------------------------------------------------
 # Preview rendering
 # --------------------------------------------------------------------------
 
@@ -762,10 +968,11 @@ def eevee_id():
     return "BLENDER_EEVEE" if bpy.app.version >= (5, 0) else "BLENDER_EEVEE_NEXT"
 
 
-def setup_preview(obj=None, resolution=(720, 1280), framing="full", samples=16, azimuth=0.0, margin=1.1):
+def setup_preview(obj=None, resolution=(720, 1280), framing="full", samples=16, azimuth=0.0, margin=1.1, ambient=0.32, background=None):
     """Camera, front key light, soft world and Standard view transform.
 
     framing: 'full', 'bust' or 'face'. azimuth: camera angle in degrees around the model.
+    ambient: grey level of the world light. background: visible RGB, independent of it.
     """
     scene = bpy.context.scene
     r = scene.render
@@ -779,11 +986,24 @@ def setup_preview(obj=None, resolution=(720, 1280), framing="full", samples=16, 
     scene.world = world
     if bpy.app.version < (5, 0):
         world.use_nodes = True
-    background = world.node_tree.nodes.get("Background")
-    if background:
-        background.inputs[0].default_value = (0.8, 0.8, 0.8, 1)
-        background.inputs[1].default_value = 0.4
+    _preview_world(world, ambient, background or (0.32, 0.32, 0.32))
+    camera = frame_camera(obj, framing, azimuth, margin)
 
+    sun = bpy.data.objects.get("MMD Preview Key")
+    if sun is None:
+        sun = bpy.data.objects.new("MMD Preview Key", bpy.data.lights.new("MMD Preview Key", "SUN"))
+        scene.collection.objects.link(sun)
+    # Low and near the camera: a high sun puts the fringe's shadow across the face.
+    sun.rotation_euler = (math.radians(75), 0, math.radians(azimuth + 20))
+    sun.data.energy = 2.5
+    sun.data.angle = math.radians(5)
+    return camera
+
+
+def frame_camera(obj=None, framing="full", azimuth=0.0, margin=1.1):
+    """Point the preview camera at the model as it is on the current frame."""
+    scene = bpy.context.scene
+    resolution = scene.render.resolution_x, scene.render.resolution_y
     low, high = _bounds(obj)
     center = (low + high) / 2
     height = high.z - low.z
@@ -807,16 +1027,90 @@ def setup_preview(obj=None, resolution=(720, 1280), framing="full", samples=16, 
     camera.rotation_euler = (math.radians(90), 0, math.radians(azimuth))
     camera.data.clip_end = max(100, distance * 4)
     scene.camera = camera
-
-    sun = bpy.data.objects.get("MMD Preview Key")
-    if sun is None:
-        sun = bpy.data.objects.new("MMD Preview Key", bpy.data.lights.new("MMD Preview Key", "SUN"))
-        scene.collection.objects.link(sun)
-    # Low and near the camera: a high sun puts the fringe's shadow across the face.
-    sun.rotation_euler = (math.radians(75), 0, math.radians(azimuth + 20))
-    sun.data.energy = 2.5
-    sun.data.angle = math.radians(5)
     return camera
+
+
+LOOKS = ("mmd", "flat", "toon", "realistic")
+
+
+def setup_look(obj=None, look="mmd", **preview):
+    """setup_preview() plus materials and engine for one of LOOKS.
+
+    mmd: MMD's own shading with outlines. flat: Workbench. toon: Append's cel preset.
+    realistic: Principled materials in Cycles. 'flat' and 'toon' need MMD Tools Append.
+    'realistic' replaces the MMD shader for good, so work on a copy or save first.
+    """
+    if look not in LOOKS:
+        raise MMDError(f"Unknown look '{look}'; use one of {LOOKS}")
+    root = root_of(obj)
+    if look == "toon":
+        preview.setdefault("ambient", 0.05)
+    camera = setup_preview(root, **preview)
+    key = bpy.data.objects["MMD Preview Key"]
+    if look == "mmd":
+        set_mmd_shading()
+        select(root)
+        bpy.ops.mmd_tools.edge_preview_setup(action="CREATE")
+    elif look == "flat":
+        for material, alpha in material_alpha(root).items():
+            material.diffuse_color[3] = alpha  # Workbench ignores nodes, and so material morphs
+        select(root)
+        bpy.ops.mmd_tools_append.setup_render_engine_for_workbench()
+    elif look == "toon":
+        apply_toon(root)
+        set_mmd_shading(key, unlit=False)
+    else:
+        convert_to_principled(root)
+        use_cycles(max(64, preview.get("samples", 0)))
+        key.data.angle = math.radians(25)
+        rim = bpy.data.objects.get("MMD Preview Rim")
+        if rim is None:
+            rim = bpy.data.objects.new("MMD Preview Rim", bpy.data.lights.new("MMD Preview Rim", "SUN"))
+            bpy.context.scene.collection.objects.link(rim)
+        rim.rotation_euler = (math.radians(60), 0, math.radians(preview.get("azimuth", 0) + 205))
+        key.data.energy, rim.data.energy = 2.0, 1.0
+    return camera
+
+
+def use_cycles(samples=64):
+    """Switch to Cycles on the best GPU. Returns the device type, 'CPU' when there is none.
+
+    With --factory-startup no GPU is configured and Cycles silently renders on the CPU.
+    """
+    scene = bpy.context.scene
+    scene.render.engine = "CYCLES"
+    scene.cycles.samples = samples
+    scene.cycles.use_denoising = True
+    scene.cycles.transparent_max_bounces = 32  # stacked alpha hair and lashes
+    preferences = bpy.context.preferences.addons["cycles"].preferences
+    for kind in ("OPTIX", "CUDA", "HIP", "METAL", "ONEAPI"):
+        try:
+            preferences.compute_device_type = kind
+        except TypeError:
+            continue
+        preferences.get_devices()
+        if any(d.type == kind for d in preferences.devices):
+            for d in preferences.devices:
+                d.use = d.type == kind
+            scene.cycles.device = "GPU"
+            return kind
+    preferences.compute_device_type = "NONE"
+    scene.cycles.device = "CPU"
+    return "CPU"
+
+
+def _preview_world(world, ambient, backdrop):
+    """World that lights with ``ambient`` but shows ``backdrop`` to the camera."""
+    tree = world.node_tree
+    tree.nodes.clear()
+    path, light, seen, mix, output = (tree.nodes.new(k) for k in ("ShaderNodeLightPath", "ShaderNodeBackground", "ShaderNodeBackground", "ShaderNodeMixShader", "ShaderNodeOutputWorld"))
+    light.inputs[0].default_value = (ambient, ambient, ambient, 1)
+    seen.inputs[0].default_value = (*backdrop[:3], 1)
+    tree.links.new(path.outputs["Is Camera Ray"], mix.inputs[0])
+    tree.links.new(light.outputs[0], mix.inputs[1])
+    tree.links.new(seen.outputs[0], mix.inputs[2])
+    tree.links.new(mix.outputs[0], output.inputs[0])
+    world.color = backdrop[:3]  # Workbench
 
 
 def _bounds(obj=None):

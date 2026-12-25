@@ -1,5 +1,6 @@
 ---
 name: mmd-tools
+license: Apache-2.0
 description: Work with MikuMikuDance content in Blender through the MMD Tools and MMD Tools Append add-ons, using Python (headless or a live Blender bridge). Use for any task involving .pmx, .pmd, .vmd or .vpd files or an MMD model already in a .blend - importing and exporting, posing, facial morphs, dance motions and cameras, hair and skirt physics, cloth conversion, Rigify control rigs, turning VRM/FBX/game characters into PMX, materials, toon shading and rendering, and diagnosing broken physics, black faces, purple textures, floating feet or missing expressions.
 ---
 

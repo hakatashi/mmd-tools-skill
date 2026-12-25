@@ -58,3 +58,9 @@ blender -b --factory-startup --python skills/mmd-tools/scripts/dump_api.py -- sk
 Written for MMD Tools 4.5.14 and MMD Tools Append 4.5.14. Tested on Blender 4.4.3. Notes on Blender 5.x come from the source code and have not been run.
 
 No models or motions are included. MMD assets have their own terms; check the readme that came with yours.
+
+## License
+
+Copyright 2026 hakatashi. Licensed under the [Apache License 2.0](LICENSE).
+
+Exception: `operators-mmd-tools.md`, `operators-append.md` and `properties.md` in `skills/mmd-tools/references/` are generated from MMD Tools and MMD Tools Append. The operator and property descriptions in them are quoted from those add-ons, which are licensed under GPL-3.0-or-later, and remain under that license.

@@ -62,6 +62,10 @@ Some tests assert that an upstream **bug still exists**. If one fails after an a
    `blender -b --factory-startup --python skills/mmd-tools/scripts/dump_api.py -- skills/mmd-tools/references`
 3. Update the version numbers in `SKILL.md`, `README.md`, this file and `references/sources.md`, and `version` in `.claude-plugin/plugin.json`.
 
+## License
+
+The repository is Apache-2.0. The generated reference files quote descriptions from the add-ons, which are GPL-3.0-or-later; `README.md` and the header of each file say so. Do not copy add-on code or text anywhere else.
+
 ## Do not commit
 
 - MMD models, motions, poses or textures, or renders of them. Their terms usually forbid redistribution.
